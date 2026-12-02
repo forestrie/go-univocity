@@ -53,7 +53,7 @@ func TestLeafCommitmentFromGrant(t *testing.T) {
 		g.OwnerLogId[i] = byte(i + 8)
 	}
 
-	leaf, err := LeafCommitmentFromGrant(5, g)
+	leaf, err := LeafCommitmentFromGrant(4, g)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestLeafCommitmentFromGrant(t *testing.T) {
 	}
 
 	// Same inputs via LeafCommitment
-	direct := mustLeaf(t, 5, g.IDTimestamp, g.LogId, g.GrantFlags, g.MaxHeight, g.MinGrowth, g.OwnerLogId, g.GrantData)
+	direct := mustLeaf(t, 4, g.IDTimestamp, g.LogId, g.GrantFlags, g.MaxHeight, g.MinGrowth, g.OwnerLogId, g.GrantData)
 	if direct != leaf {
 		t.Error("LeafCommitmentFromGrant must match LeafCommitment")
 	}
@@ -416,5 +416,12 @@ func TestLeafCommitment_IndexBindsLeaf(t *testing.T) {
 	}
 	if _, err := LeafCommitmentFromGrant(math.MaxUint64, g); err == nil {
 		t.Error("index whose position wraps: want error")
+	}
+	// 2, 5 and 6 are interior nodes (heights 1, 1, 2): a leaf ordinal passed
+	// for a node index must be refused, not hashed into a leaf that cannot verify.
+	for _, interior := range []uint64{2, 5, 6} {
+		if _, err := LeafCommitmentFromGrant(interior, g); !errors.Is(err, ErrNotLeafIndex) {
+			t.Errorf("interior index %d: want ErrNotLeafIndex, got %v", interior, err)
+		}
 	}
 }
