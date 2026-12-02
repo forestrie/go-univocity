@@ -75,10 +75,11 @@ func InnerHashFromGrant(g *Grant) [32]byte {
 //
 // The inner hash is sha256 over logId(32) || grant(32) || maxHeight(8) ||
 // minGrowth(8) || ownerLogId(32) || grantData; see InnerHash for padding.
-// It returns an error when mmrIndex is too large for mmr.LeafValue (its
-// position, mmrIndex+1, would wrap), and an error wrapping ErrNotLeafIndex
-// when mmrIndex is an interior node: pass the node index at which the leaf
-// is stored, never its leaf ordinal.
+// Pass the node index at which the leaf is stored, never its leaf ordinal.
+// An interior index is not refused: a leaf value there cannot verify, since
+// leaf and interior pre-images differ in length (draft -01, "Leaf value
+// separation"). It returns an error when mmrIndex is too large for
+// mmr.LeafValue (its position, mmrIndex+1, would wrap).
 // Call CheckSizes before LeafCommitment if you need to reject oversized inputs.
 func LeafCommitment(
 	mmrIndex uint64,
@@ -94,9 +95,6 @@ func LeafCommitment(
 	v, err := mmr.LeafValue(mmrIndex, tsLeafData, inner[:])
 	if err != nil {
 		return [32]byte{}, fmt.Errorf("grant leaf at mmr index %d: %w", mmrIndex, err)
-	}
-	if h := mmr.IndexHeight(mmrIndex); h != 0 {
-		return [32]byte{}, fmt.Errorf("mmr index %d has height %d: %w", mmrIndex, h, ErrNotLeafIndex)
 	}
 	var out [32]byte
 	copy(out[:], v)

@@ -417,11 +417,4 @@ func TestLeafCommitment_IndexBindsLeaf(t *testing.T) {
 	if _, err := LeafCommitmentFromGrant(math.MaxUint64, g); err == nil {
 		t.Error("index whose position wraps: want error")
 	}
-	// 2, 5 and 6 are interior nodes (heights 1, 1, 2): a leaf ordinal passed
-	// for a node index must be refused, not hashed into a leaf that cannot verify.
-	for _, interior := range []uint64{2, 5, 6} {
-		if _, err := LeafCommitmentFromGrant(interior, g); !errors.Is(err, ErrNotLeafIndex) {
-			t.Errorf("interior index %d: want ErrNotLeafIndex, got %v", interior, err)
-		}
-	}
 }

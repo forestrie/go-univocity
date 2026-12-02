@@ -24,9 +24,6 @@ const (
 // to detect this class of error.
 var ErrGrantFieldSize = errors.New("grant field size exceeds limit")
 
-// ErrNotLeafIndex is returned when an MMR index names an interior node, not a leaf.
-var ErrNotLeafIndex = errors.New("mmr index is not a leaf node")
-
 // ErrGrantObsoleteKey is returned by UnmarshalGrant when the map carries CBOR
 // key 7 (the retired signer field) or key 8 (the retired kind field). The
 // grant wire format is keys 0-6; grantData is the sole signer binding, and a
