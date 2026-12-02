@@ -4,7 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+
+	"github.com/forestrie/go-merklelog/mmr"
 )
+
+// tsLeafDataVersion is the first byte of a grant leaf's ts-leaf-data (ADR-0072 D1).
+const tsLeafDataVersion = 0x01
 
 // CheckSizes validates that variable-length parameters do not exceed their
 // fixed maximum lengths. Parameters are in the same order as LeafCommitment:
@@ -25,8 +30,8 @@ func CheckSizes(logId, grantFlags, ownerLogId []byte) error {
 }
 
 // InnerHash returns the 32-byte SHA-256 of the inner preimage (logId(32)||grant(32)||maxHeight(8)||minGrowth(8)||ownerLogId(32)||grantData).
-// This is the value used as ContentHash when enqueueing a grant for sequencing (Plan 0004 subplan 03): ranger
-// computes leafHash = H(idTimestampBE || ContentHash), so ContentHash must be the inner hash.
+// This is the grant's entry-digest (ADR-0072 D3) and the ContentHash when enqueueing a grant for
+// sequencing; the leaf value is mmr.LeafValue over it (see LeafCommitment).
 // Call CheckSizes before InnerHash if you need to reject oversized inputs.
 func InnerHash(
 	logId []byte,
@@ -58,32 +63,48 @@ func InnerHashFromGrant(g *Grant) [32]byte {
 	)
 }
 
-// LeafCommitment computes the authority log leaf hash as in univocity:
+// LeafCommitment returns the grant's leaf value in the authority log, the
+// value the log stores at the leaf's node: [mmr.LeafValue] over the grant's
+// inner hash (protocol ADR-0072 D1 and D3). mmrIndex is the leaf's MMR node
+// index. The leaf formula lives only in package mmr; this package does not
+// restate it.
 //
-//	leafCommitment = sha256(grantIDTimestampBe || sha256(inner))
-//	inner          = logId(32) || grant(32) || maxHeight(8) || minGrowth(8) || ownerLogId(32) || grantData
+//	ts-leaf-data = 0x01 || idtimestamp(8, big-endian)
+//	entry-digest = InnerHash(...)
+//	leaf         = mmr.LeafValue(mmrIndex, ts-leaf-data, entry-digest)
 //
-// Padding: logId and ownerLogId are left-padded to 32 bytes (see padLeft).
-// grantFlags (8 bytes) are placed in the low 8 bytes of a 32-byte grant field (high 24 zero).
-// All multi-byte numeric fields are big-endian. grantData is variable length, no length prefix.
+// The inner hash is sha256 over logId(32) || grant(32) || maxHeight(8) ||
+// minGrowth(8) || ownerLogId(32) || grantData; see InnerHash for padding.
+// It returns an error when mmrIndex is too large for mmr.LeafValue (its
+// position, mmrIndex+1, would wrap).
 // Call CheckSizes before LeafCommitment if you need to reject oversized inputs.
 func LeafCommitment(
+	mmrIndex uint64,
 	grantIDTimestampBe [IDTimestampBytes]byte,
 	logId []byte,
 	grantFlags []byte,
 	maxHeight, minGrowth uint64,
 	ownerLogId []byte,
 	grantData []byte,
-) [32]byte {
+) ([32]byte, error) {
 	inner := InnerHash(logId, grantFlags, maxHeight, minGrowth, ownerLogId, grantData)
-	return sha256.Sum256(concat(grantIDTimestampBe[:], inner[:]))
+	tsLeafData := append([]byte{tsLeafDataVersion}, grantIDTimestampBe[:]...)
+	v, err := mmr.LeafValue(mmrIndex, tsLeafData, inner[:])
+	if err != nil {
+		return [32]byte{}, fmt.Errorf("grant leaf at mmr index %d: %w", mmrIndex, err)
+	}
+	var out [32]byte
+	copy(out[:], v)
+	return out, nil
 }
 
-// LeafCommitmentFromGrant computes the leaf hash from a Grant using only
-// the fields that are part of the univocity leaf commitment (idtimestamp,
-// logId, grant flags, maxHeight, minGrowth, ownerLogId, grantData).
-func LeafCommitmentFromGrant(g *Grant) [32]byte {
+// LeafCommitmentFromGrant computes the leaf value from a Grant at the given
+// MMR node index, using the fields that are part of the leaf (idtimestamp,
+// logId, grant flags, maxHeight, minGrowth, ownerLogId, grantData). See
+// LeafCommitment.
+func LeafCommitmentFromGrant(mmrIndex uint64, g *Grant) ([32]byte, error) {
 	return LeafCommitment(
+		mmrIndex,
 		g.IDTimestamp,
 		g.LogId,
 		g.GrantFlags,

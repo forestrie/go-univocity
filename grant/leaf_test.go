@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,8 +25,8 @@ func TestLeafCommitmentDeterministic(t *testing.T) {
 	}
 	grantData := []byte{0xab, 0xcd}
 
-	leaf1 := LeafCommitment(idTs, logId, flags, 1000, 1, ownerLogId, grantData)
-	leaf2 := LeafCommitment(idTs, logId, flags, 1000, 1, ownerLogId, grantData)
+	leaf1 := mustLeaf(t, 0, idTs, logId, flags, 1000, 1, ownerLogId, grantData)
+	leaf2 := mustLeaf(t, 0, idTs, logId, flags, 1000, 1, ownerLogId, grantData)
 	if leaf1 != leaf2 {
 		t.Error("LeafCommitment must be deterministic")
 	}
@@ -52,13 +53,16 @@ func TestLeafCommitmentFromGrant(t *testing.T) {
 		g.OwnerLogId[i] = byte(i + 8)
 	}
 
-	leaf := LeafCommitmentFromGrant(g)
+	leaf, err := LeafCommitmentFromGrant(5, g)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if leaf == [32]byte{} {
 		t.Error("leaf must be non-zero")
 	}
 
 	// Same inputs via LeafCommitment
-	direct := LeafCommitment(g.IDTimestamp, g.LogId, g.GrantFlags, g.MaxHeight, g.MinGrowth, g.OwnerLogId, g.GrantData)
+	direct := mustLeaf(t, 5, g.IDTimestamp, g.LogId, g.GrantFlags, g.MaxHeight, g.MinGrowth, g.OwnerLogId, g.GrantData)
 	if direct != leaf {
 		t.Error("LeafCommitmentFromGrant must match LeafCommitment")
 	}
@@ -74,6 +78,8 @@ type leafVector struct {
 	OwnerLogIDHex    string `json:"owner_log_id_hex"`
 	GrantDataHex     string `json:"grant_data_hex"`
 	ExpectedInnerHex string `json:"expected_inner_hex"`
+	MMRIndex         uint64 `json:"mmr_index"`
+	TSLeafDataHex    string `json:"ts_leaf_data_hex"`
 	ExpectedLeafHex  string `json:"expected_leaf_hex"`
 }
 
@@ -116,7 +122,13 @@ func TestLeafCommitmentFromFixture(t *testing.T) {
 				t.Errorf("vector %d: got inner %s, want %s", i, hex.EncodeToString(inner[:]), v.ExpectedInnerHex)
 			}
 		}
-		leaf := LeafCommitment(idTsArr, logId, flags, v.MaxHeight, v.MinGrowth, ownerLogId, grantData)
+		leaf, err := LeafCommitment(v.MMRIndex, idTsArr, logId, flags, v.MaxHeight, v.MinGrowth, ownerLogId, grantData)
+		if err != nil {
+			t.Fatalf("vector %d: %v", i, err)
+		}
+		if tsLeafData := append([]byte{0x01}, idTs...); hex.EncodeToString(tsLeafData) != v.TSLeafDataHex {
+			t.Errorf("vector %d: ts-leaf-data %x, want %s", i, tsLeafData, v.TSLeafDataHex)
+		}
 		if hex.EncodeToString(leaf[:]) != v.ExpectedLeafHex {
 			t.Errorf("vector %d: got leaf %s, want %s", i, hex.EncodeToString(leaf[:]), v.ExpectedLeafHex)
 		}
@@ -243,7 +255,7 @@ func TestCheckSizes_ThenLeafCommitment_Valid(t *testing.T) {
 	if err := CheckSizes(logId, flags, ownerLogId); err != nil {
 		t.Fatalf("CheckSizes: %v", err)
 	}
-	leaf := LeafCommitment(idTs, logId, flags, 1000, 1, ownerLogId, grantData)
+	leaf := mustLeaf(t, 0, idTs, logId, flags, 1000, 1, ownerLogId, grantData)
 	if leaf == [32]byte{} {
 		t.Error("leaf must be non-zero")
 	}
@@ -265,13 +277,13 @@ func TestCheckSizes_ThenLeafCommitment_InvalidStillComputes(t *testing.T) {
 		t.Fatal("CheckSizes must error on oversized logId")
 	}
 	// LeafCommitment truncates: first 32 bytes of logId are used
-	leaf := LeafCommitment(idTs, logIdOversized, flags, 0, 0, ownerLogId, grantData)
+	leaf := mustLeaf(t, 0, idTs, logIdOversized, flags, 0, 0, ownerLogId, grantData)
 	if leaf == [32]byte{} {
 		t.Error("leaf must be non-zero")
 	}
 	// Same hash as if we had passed only the first 32 bytes
 	logIdTruncated := logIdOversized[:InnerLogIDBytes]
-	leafTruncated := LeafCommitment(idTs, logIdTruncated, flags, 0, 0, ownerLogId, grantData)
+	leafTruncated := mustLeaf(t, 0, idTs, logIdTruncated, flags, 0, 0, ownerLogId, grantData)
 	if leaf != leafTruncated {
 		t.Error("oversized logId should truncate to first 32 bytes; leaf should match")
 	}
@@ -289,8 +301,8 @@ func TestLeafCommitment_LogIdExactly32_NoExtraCopy(t *testing.T) {
 	ownerLogId := make([]byte, LogIDBytes)
 	grantData := []byte("a")
 
-	leaf1 := LeafCommitment(idTs, logId, flags, 0, 0, ownerLogId, grantData)
-	leaf2 := LeafCommitment(idTs, logId, flags, 0, 0, ownerLogId, grantData)
+	leaf1 := mustLeaf(t, 0, idTs, logId, flags, 0, 0, ownerLogId, grantData)
+	leaf2 := mustLeaf(t, 0, idTs, logId, flags, 0, 0, ownerLogId, grantData)
 	if leaf1 != leaf2 {
 		t.Error("LeafCommitment with 32-byte logId must be deterministic")
 	}
@@ -307,8 +319,8 @@ func TestLeafCommitment_LogIdLongerThan32_TruncatesToFirst32(t *testing.T) {
 	ownerLogId := make([]byte, LogIDBytes)
 	grantData := []byte("x")
 
-	leaf33 := LeafCommitment(idTs, logId33, flags, 0, 0, ownerLogId, grantData)
-	leaf32 := LeafCommitment(idTs, logId32, flags, 0, 0, ownerLogId, grantData)
+	leaf33 := mustLeaf(t, 0, idTs, logId33, flags, 0, 0, ownerLogId, grantData)
+	leaf32 := mustLeaf(t, 0, idTs, logId32, flags, 0, 0, ownerLogId, grantData)
 	if leaf33 != leaf32 {
 		t.Error("33-byte logId should produce same leaf as first 32 bytes")
 	}
@@ -324,7 +336,7 @@ func TestLeafCommitment_EmptyVariableLengthFields(t *testing.T) {
 	if err := CheckSizes(logId, flags, ownerLogId); err != nil {
 		t.Fatalf("CheckSizes with empty slices (within limits): %v", err)
 	}
-	leaf := LeafCommitment(idTs, logId, flags, 0, 0, ownerLogId, grantData)
+	leaf := mustLeaf(t, 0, idTs, logId, flags, 0, 0, ownerLogId, grantData)
 	if leaf == [32]byte{} {
 		t.Error("leaf must be non-zero even with empty variable-length fields")
 	}
@@ -346,8 +358,8 @@ func TestLeafCommitment_OwnerLogId32Vs16_Differ(t *testing.T) {
 	}
 	grantData := []byte("y")
 
-	leaf32 := LeafCommitment(idTs, logId, flags, 1, 1, owner32, grantData)
-	leaf16 := LeafCommitment(idTs, logId, flags, 1, 1, owner16, grantData)
+	leaf32 := mustLeaf(t, 0, idTs, logId, flags, 1, 1, owner32, grantData)
+	leaf16 := mustLeaf(t, 0, idTs, logId, flags, 1, 1, owner16, grantData)
 	if leaf32 == leaf16 {
 		t.Error("different ownerLogId content should produce different leaves")
 	}
@@ -378,5 +390,31 @@ func TestCheckSizes_ErrorMessages(t *testing.T) {
 				t.Errorf("error should wrap ErrGrantFieldSize so callers can use errors.Is")
 			}
 		})
+	}
+}
+
+func mustLeaf(t *testing.T, mmrIndex uint64, idTs [IDTimestampBytes]byte, logId, flags []byte, maxHeight, minGrowth uint64, ownerLogId, grantData []byte) [32]byte {
+	t.Helper()
+	leaf, err := LeafCommitment(mmrIndex, idTs, logId, flags, maxHeight, minGrowth, ownerLogId, grantData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf
+}
+
+// The leaf is mmr.LeafValue over the inner hash: it depends on the node index,
+// and an index whose position wraps is refused.
+func TestLeafCommitment_IndexBindsLeaf(t *testing.T) {
+	g := &Grant{IDTimestamp: [IDTimestampBytes]byte{7: 1}, LogId: make([]byte, 16), OwnerLogId: make([]byte, 16), GrantFlags: make([]byte, 8)}
+	a, errA := LeafCommitmentFromGrant(0, g)
+	b, errB := LeafCommitmentFromGrant(1, g)
+	if errA != nil || errB != nil {
+		t.Fatal(errA, errB)
+	}
+	if a == b {
+		t.Error("different node indexes must give different leaves")
+	}
+	if _, err := LeafCommitmentFromGrant(math.MaxUint64, g); err == nil {
+		t.Error("index whose position wraps: want error")
 	}
 }
