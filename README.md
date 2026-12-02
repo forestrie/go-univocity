@@ -24,7 +24,7 @@ import "github.com/forestrie/go-univocity/grant"
 leaf, err := grant.LeafCommitment(mmrIndex, idTimestampBE, logId, grantFlags, maxHeight, minGrowth, ownerLogId, grantData)
 ```
 
-An index whose position (`mmrIndex + 1`) would wrap is an error. A grant owner's ES256 signature need not be low-s (protocol decision V32); nothing here checks it.
+An index whose position (`mmrIndex + 1`) would wrap is an error. A grant owner's ES256 signature need not be low-s (forestrie/protocol spec/log-authority-and-grants.md section 2.3); nothing here checks it.
 
 ## Tests
 
