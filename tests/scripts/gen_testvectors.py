@@ -10,8 +10,12 @@ spec/log-authority-and-grants.md section 2.1): CBOR map with integer keys 0-6
 in order (the response form; key 0 is the idtimestamp). Keys 1,2,3 are
 fixed-length bstr (32, 32, 8 bytes); encode left-pads. Keys 7 and 8 are
 retired and must not be emitted.
-Leaf formula (univocity): inner = logId(32)||grant(32)||maxHeight(8)||minGrowth(8)||ownerLogId(32)||grantData.
-leaf = sha256(grantIDTimestampBe || sha256(inner)).
+Leaf formula (mmr profile -01, protocol ADR-0072 D1 and D3):
+inner = logId(32)||grant(32)||maxHeight(8)||minGrowth(8)||ownerLogId(32)||grantData.
+entry_digest = sha256(inner); ts_leaf_data = 0x01 || idtimestamp(8).
+leaf = sha256(0x00 || BE8(mmr_index + 1) || sha256(ts_leaf_data) || entry_digest).
+This is a test-side reimplementation, used to prove the Go code (which calls
+mmr.LeafValue) and the protocol vectors agree.
 """
 
 import hashlib
@@ -72,6 +76,7 @@ def inner_hash(
 
 
 def leaf_commitment(
+    mmr_index: int,
     grant_id_timestamp_be: bytes,
     log_id: bytes,
     grant_flags: bytes,
@@ -79,12 +84,19 @@ def leaf_commitment(
     min_growth: int,
     owner_log_id: bytes,
     grant_data: bytes,
-) -> bytes:
-    inner_hash_bytes = inner_hash(
+) -> tuple[bytes, bytes]:
+    """Return (ts_leaf_data, leaf value)."""
+    entry_digest = inner_hash(
         log_id, grant_flags, max_height, min_growth, owner_log_id, grant_data
     )
-    outer = grant_id_timestamp_be + inner_hash_bytes
-    return hashlib.sha256(outer).digest()
+    ts_leaf_data = b"\x01" + grant_id_timestamp_be
+    leaf = hashlib.sha256(
+        b"\x00"
+        + u64_be(mmr_index + 1)
+        + hashlib.sha256(ts_leaf_data).digest()
+        + entry_digest
+    ).digest()
+    return ts_leaf_data, leaf
 
 
 # --- Grant CBOR encoding (matches grant/cborcodec.go MarshalGrant) ---
@@ -184,7 +196,7 @@ def main() -> int:
     owner_log_id = bytes(range(16, 32))
     grant_data = bytes([0xAB, 0xCD])
     inner_h = inner_hash(log_id, grant_flags, 1000, 1, owner_log_id, grant_data)
-    leaf = leaf_commitment(id_ts, log_id, grant_flags, 1000, 1, owner_log_id, grant_data)
+    ts_data, leaf = leaf_commitment(0, id_ts, log_id, grant_flags, 1000, 1, owner_log_id, grant_data)
     vectors.append(
         {
             "description": "minimal fixed bytes, max_height=1000 min_growth=1",
@@ -196,6 +208,8 @@ def main() -> int:
             "owner_log_id_hex": owner_log_id.hex(),
             "grant_data_hex": grant_data.hex(),
             "expected_inner_hex": inner_h.hex(),
+            "mmr_index": 0,
+            "ts_leaf_data_hex": ts_data.hex(),
             "expected_leaf_hex": leaf.hex(),
         }
     )
@@ -206,8 +220,8 @@ def main() -> int:
     owner_log_id2 = bytes(range(8, 24))
     grant_data2 = bytes([0xDE, 0xAD])
     inner_h2 = inner_hash(log_id2, grant_flags, 2000, 2, owner_log_id2, grant_data2)
-    leaf2 = leaf_commitment(
-        id_ts2, log_id2, grant_flags, 2000, 2, owner_log_id2, grant_data2
+    ts_data2, leaf2 = leaf_commitment(
+        7, id_ts2, log_id2, grant_flags, 2000, 2, owner_log_id2, grant_data2
     )
     vectors.append(
         {
@@ -220,6 +234,8 @@ def main() -> int:
             "owner_log_id_hex": owner_log_id2.hex(),
             "grant_data_hex": grant_data2.hex(),
             "expected_inner_hex": inner_h2.hex(),
+            "mmr_index": 7,
+            "ts_leaf_data_hex": ts_data2.hex(),
             "expected_leaf_hex": leaf2.hex(),
         }
     )
@@ -227,8 +243,8 @@ def main() -> int:
     # Vector 3: empty grant_data
     id_ts3 = bytes(7) + b"\x03"
     inner_h3 = inner_hash(log_id, grant_flags, 0, 0, owner_log_id, b"")
-    leaf3 = leaf_commitment(
-        id_ts3, log_id, grant_flags, 0, 0, owner_log_id, b""
+    ts_data3, leaf3 = leaf_commitment(
+        4294967295, id_ts3, log_id, grant_flags, 0, 0, owner_log_id, b""
     )
     vectors.append(
         {
@@ -241,6 +257,8 @@ def main() -> int:
             "owner_log_id_hex": owner_log_id.hex(),
             "grant_data_hex": "",
             "expected_inner_hex": inner_h3.hex(),
+            "mmr_index": 4294967295,
+            "ts_leaf_data_hex": ts_data3.hex(),
             "expected_leaf_hex": leaf3.hex(),
         }
     )
@@ -248,6 +266,7 @@ def main() -> int:
     out_path = os.path.join(fixtures_dir, "leaf_vectors.json")
     with open(out_path, "w") as f:
         json.dump(vectors, f, indent=2)
+        f.write("\n")
     print(f"Wrote {len(vectors)} vectors to {out_path}", file=sys.stderr)
 
     # --- Grant wire-format vectors (known-answer tests per plan Section 7) ---
@@ -337,6 +356,7 @@ def main() -> int:
     grant_out_path = os.path.join(fixtures_dir, "grant_vectors.json")
     with open(grant_out_path, "w") as f:
         json.dump(grant_vectors, f, indent=2)
+        f.write("\n")
     print(f"Wrote {len(grant_vectors)} grant vectors to {grant_out_path}", file=sys.stderr)
     return 0
 

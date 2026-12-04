@@ -305,7 +305,7 @@ func TestMarshalGrantPayload_RoundTrip(t *testing.T) {
 	if dec.MaxHeight != g.MaxHeight || dec.MinGrowth != g.MinGrowth {
 		t.Errorf("MaxHeight=%d MinGrowth=%d, want %d %d", dec.MaxHeight, dec.MinGrowth, g.MaxHeight, g.MinGrowth)
 	}
-	if LeafCommitmentFromGrant(&dec) == LeafCommitmentFromGrant(g) {
+	if mustFromGrant(t, &dec) == mustFromGrant(t, g) {
 		t.Error("leaf commitments should differ because the payload form carries no idtimestamp")
 	}
 }
@@ -359,7 +359,7 @@ func TestMarshalGrant_LeafCommitmentPreserved(t *testing.T) {
 	}
 	g.GrantFlags[7] = 1
 
-	leafBefore := LeafCommitmentFromGrant(g)
+	leafBefore := mustFromGrant(t, g)
 	data, err := MarshalGrant(g)
 	if err != nil {
 		t.Fatalf("MarshalGrant: %v", err)
@@ -368,7 +368,7 @@ func TestMarshalGrant_LeafCommitmentPreserved(t *testing.T) {
 	if err := UnmarshalGrant(data, &dec); err != nil {
 		t.Fatalf("UnmarshalGrant: %v", err)
 	}
-	leafAfter := LeafCommitmentFromGrant(&dec)
+	leafAfter := mustFromGrant(t, &dec)
 	if leafBefore != leafAfter {
 		t.Error("leaf commitment must be preserved across MarshalGrant/UnmarshalGrant round-trip")
 	}
@@ -495,4 +495,13 @@ func TestGrantNegativeVectorsFromFixture(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustFromGrant(t *testing.T, g *Grant) [32]byte {
+	t.Helper()
+	leaf, err := LeafCommitmentFromGrant(3, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf
 }

@@ -6,7 +6,7 @@ The formats are specified in [forestrie/protocol](https://github.com/forestrie/p
 
 ## Purpose
 
-- Go package: `LeafCommitment`, grant encode/decode; consumable by arbor services (queue consumer, ranger).
+- Go package: `LeafCommitment` (the -01 leaf, computed only by `mmr.LeafValue`), grant encode/decode; consumable by arbor services (queue consumer, ranger).
 - The fixtures under `tests/fixtures/` are copies of the protocol repository's vectors; `tests/scripts/gen_testvectors.py` regenerates the positive ones and must reproduce the protocol bytes exactly.
 
 ## Documentation
@@ -18,8 +18,13 @@ The formats are specified in [forestrie/protocol](https://github.com/forestrie/p
 ```go
 import "github.com/forestrie/go-univocity/grant"
 
-leafHash := grant.LeafCommitment(idTimestampBE, logId, grantFlags, maxHeight, minGrowth, ownerLogId, grantData)
+// mmrIndex is the grant leaf's MMR node index. The result is
+// mmr.LeafValue(mmrIndex, 0x01||idtimestamp, InnerHash(...)) from
+// go-merklelog/mmr, the mmr profile -01 leaf (ADR-0072 D1 and D3).
+leaf, err := grant.LeafCommitment(mmrIndex, idTimestampBE, logId, grantFlags, maxHeight, minGrowth, ownerLogId, grantData)
 ```
+
+An index whose position (`mmrIndex + 1`) would wrap is an error. A grant owner's ES256 signature need not be low-s (forestrie/protocol spec/log-authority-and-grants.md section 2.3); nothing here checks it.
 
 ## Tests
 
@@ -27,7 +32,7 @@ leafHash := grant.LeafCommitment(idTimestampBE, logId, grantFlags, maxHeight, mi
 go test ./...
 ```
 
-Regenerate the positive test vectors (requires Python 3), then confirm they still match the protocol repository's `vectors/fixtures/`:
+Regenerate the positive test vectors (requires Python 3; the fixtures were copied from protocol commit `ecc8a1d`), then confirm they still match the protocol repository's `vectors/fixtures/`:
 
 ```bash
 python3 tests/scripts/gen_testvectors.py
