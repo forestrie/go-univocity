@@ -505,3 +505,79 @@ func mustFromGrant(t *testing.T, g *Grant) [32]byte {
 	}
 	return leaf
 }
+
+// logIdHighHalfCases are the key 1 and key 2 values the log-id rule decides.
+// A grant log id is a UUID in the low 16 bytes of the 32-byte wire field;
+// the high 16 bytes must be zero (ADR-0072 D3 as amended).
+func logIdHighHalfCases() []struct {
+	name   string
+	key    int // CborKeyLogId or CborKeyOwnerLogId
+	set    func(b []byte)
+	accept bool
+} {
+	return []struct {
+		name   string
+		key    int
+		set    func(b []byte)
+		accept bool
+	}{
+		{"key1 high byte 01", CborKeyLogId, func(b []byte) { b[0] = 0x01 }, false},
+		{"key2 high byte 01", CborKeyOwnerLogId, func(b []byte) { b[0] = 0x01 }, false},
+		{"key1 last high-half byte 01", CborKeyLogId, func(b []byte) { b[15] = 0x01 }, false},
+		{"key2 last high-half byte 01", CborKeyOwnerLogId, func(b []byte) { b[15] = 0x01 }, false},
+		{"key1 begins d2 84", CborKeyLogId, func(b []byte) { b[0], b[1] = 0xd2, 0x84 }, false},
+		{"key1 zero high half, UUID begins ff", CborKeyLogId, func(b []byte) { b[16] = 0xff }, true},
+		{"key2 zero high half, UUID begins ff", CborKeyOwnerLogId, func(b []byte) { b[16] = 0xff }, true},
+		{"key1 all zero", CborKeyLogId, func(b []byte) {}, true},
+	}
+}
+
+func TestLogIdHighHalf_MarshalAndUnmarshal(t *testing.T) {
+	for _, tc := range logIdHighHalfCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			logId := make([]byte, 32)
+			owner := make([]byte, 32)
+			logId[31], owner[31] = 0x01, 0x02
+			target := logId
+			if tc.key == CborKeyOwnerLogId {
+				target = owner
+			}
+			tc.set(target)
+			g := &Grant{LogId: logId, OwnerLogId: owner, GrantFlags: make([]byte, 8)}
+
+			wire, err := MarshalGrant(g)
+			_, perr := MarshalGrantPayload(g)
+			if tc.accept {
+				if err != nil || perr != nil {
+					t.Fatalf("marshal: want ok, got %v / %v", err, perr)
+				}
+				var back Grant
+				if err := UnmarshalGrant(wire, &back); err != nil {
+					t.Fatalf("UnmarshalGrant: want ok, got %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrGrantFieldSize) || !errors.Is(perr, ErrGrantFieldSize) {
+				t.Fatalf("marshal: want ErrGrantFieldSize, got %v / %v", err, perr)
+			}
+
+			// Decode must refuse the same bytes even when produced elsewhere:
+			// splice them into a valid encoding.
+			valid := &Grant{LogId: make([]byte, 32), OwnerLogId: make([]byte, 32), GrantFlags: make([]byte, 8)}
+			enc, err := MarshalGrant(valid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// key 0 (10 bytes), then key 1 header (3 bytes) + 32, key 2 header (3) + 32.
+			off := 10 + 3
+			if tc.key == CborKeyOwnerLogId {
+				off += 32 + 3
+			}
+			copy(enc[off:off+32], target)
+			var back Grant
+			if err := UnmarshalGrant(enc, &back); !errors.Is(err, ErrGrantFieldSize) {
+				t.Fatalf("UnmarshalGrant: want ErrGrantFieldSize, got %v", err)
+			}
+		})
+	}
+}

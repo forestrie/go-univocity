@@ -55,6 +55,25 @@ const (
 // 32-byte bstr encoding: first byte 0x58 (major 2, additional 24), then byte(32).
 const CborBstrLen32Lead = 0x58 // lead byte for "bstr length in next byte"; next byte is CborFixedLogIdOwnerLogIdLen
 
+// cborLogIdHighHalfLen is the length of the high half of the 32-byte LogId and
+// OwnerLogId wire fields. A grant log id is a 16-byte UUID in the low half, so
+// the high half must be zero. This keeps a grant's inner-hash pre-image from
+// doubling as a statement's data-hash input. The rule covers only the grant
+// entry (ADR-0072 D3 as amended by protocol ADR-0076) and lapses if grants
+// become statements.
+const cborLogIdHighHalfLen = CborFixedLogIdOwnerLogIdLen - 16
+
+// checkLogIdHighHalf returns ErrGrantFieldSize if the high half of the 32-byte
+// field is not all zero. field names the CBOR key for the error text.
+func checkLogIdHighHalf(field string, id32 []byte) error {
+	for _, c := range id32[:cborLogIdHighHalfLen] {
+		if c != 0 {
+			return fmt.Errorf("grant: %s: high %d bytes must be zero: %w", field, cborLogIdHighHalfLen, ErrGrantFieldSize)
+		}
+	}
+	return nil
+}
+
 // Max length for the variable-length GrantData field. Decode rejects larger
 // values for safety.
 const (
@@ -67,7 +86,8 @@ const (
 // CborFixedGrantFlagsLen); we left-pad to those lengths on encode so decode
 // always yields the same size and LeafCommitment pad paths are no-ops.
 // GrantData is variable-length. Returns ErrGrantFieldSize if logId,
-// grantFlags, or ownerLogId exceed their max (CheckSizes).
+// grantFlags, or ownerLogId exceed their max (CheckSizes), or if logId or
+// ownerLogId has a non-zero high 16 bytes.
 func MarshalGrant(g *Grant) ([]byte, error) {
 	if g == nil {
 		return nil, fmt.Errorf("grant: MarshalGrant: nil grant")
@@ -102,11 +122,17 @@ func appendGrantPayloadPairs(b []byte, g *Grant) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkLogIdHighHalf("logId", logId32); err != nil {
+		return nil, err
+	}
 	b = append(b, 0x01, CborBstrLen32Lead, byte(CborFixedLogIdOwnerLogIdLen))
 	b = append(b, logId32...)
 	// Key 2: OwnerLogId, fixed 32 bytes on wire (left-pad)
 	owner32, err := cborPadTo(g.OwnerLogId, CborFixedLogIdOwnerLogIdLen)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLogIdHighHalf("ownerLogId", owner32); err != nil {
 		return nil, err
 	}
 	b = append(b, 0x02, CborBstrLen32Lead, byte(CborFixedLogIdOwnerLogIdLen))
@@ -194,7 +220,8 @@ func appendCborUint(b []byte, v uint64) []byte {
 // UnmarshalGrant decodes either wire form into g: the response form (keys
 // 0–6) sets g.IDTimestamp; the payload form (keys 1–6) leaves it zero. g must
 // be non-nil. Enforces max sizes on byte-string fields. Returns
-// ErrGrantObsoleteKey if the map carries key 7 or 8, and an error on any other
+// ErrGrantObsoleteKey if the map carries key 7 or 8, ErrGrantFieldSize if key 1
+// or key 2 has a non-zero high 16 bytes, and an error on any other
 // malformed or unexpected structure.
 func UnmarshalGrant(data []byte, g *Grant) error {
 	if g == nil {
@@ -289,9 +316,15 @@ func (d *cborDecoder) decodeGrant(g *Grant) error {
 			if err != nil {
 				return err
 			}
+			if err := checkLogIdHighHalf("logId", g.LogId); err != nil {
+				return err
+			}
 		case CborKeyOwnerLogId:
 			g.OwnerLogId, err = d.decodeBstr(CborFixedLogIdOwnerLogIdLen, true)
 			if err != nil {
+				return err
+			}
+			if err := checkLogIdHighHalf("ownerLogId", g.OwnerLogId); err != nil {
 				return err
 			}
 		case CborKeyGrantFlags:
