@@ -20,8 +20,11 @@ const (
 )
 
 // ErrGrantFieldSize is returned by CheckSizes when a variable-length parameter
-// exceeds its fixed maximum. Callers can use errors.Is(err, ErrGrantFieldSize)
-// to detect this class of error.
+// exceeds its fixed maximum. The codec also returns it for a field off its
+// fixed wire width and for key 1 or key 2 whose high 16 bytes are not zero
+// (ADR-0076), though such a field is 32 bytes. Callers can use
+// errors.Is(err, ErrGrantFieldSize) to detect this class of error; all of
+// these map to grant_payload_mismatch.
 var ErrGrantFieldSize = errors.New("grant field size exceeds limit")
 
 // ErrGrantObsoleteKey is returned by UnmarshalGrant when the map carries CBOR
