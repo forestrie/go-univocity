@@ -24,6 +24,16 @@ type grantWire struct {
 	GrantData   []byte `cbor:"6,keyasint"`
 }
 
+// grantWirePayload is the 6-pair payload form (keys 1-6, no idtimestamp).
+type grantWirePayload struct {
+	LogId      []byte `cbor:"1,keyasint"`
+	OwnerLogId []byte `cbor:"2,keyasint"`
+	GrantFlags []byte `cbor:"3,keyasint"`
+	MaxHeight  uint64 `cbor:"4,keyasint"`
+	MinGrowth  uint64 `cbor:"5,keyasint"`
+	GrantData  []byte `cbor:"6,keyasint"`
+}
+
 // grantWireLegacy is the retired 9-pair shape (keys 7 signer, 8 kind) that
 // UnmarshalGrant must refuse.
 type grantWireLegacy struct {
@@ -561,22 +571,51 @@ func TestLogIdHighHalf_MarshalAndUnmarshal(t *testing.T) {
 				t.Fatalf("marshal: want ErrGrantFieldSize, got %v / %v", err, perr)
 			}
 
-			// Decode must refuse the same bytes even when produced elsewhere:
-			// splice them into a valid encoding.
-			valid := &Grant{LogId: make([]byte, 32), OwnerLogId: make([]byte, 32), GrantFlags: make([]byte, 8)}
-			enc, err := MarshalGrant(valid)
-			if err != nil {
-				t.Fatal(err)
+			// Decode must refuse the same bytes even when produced elsewhere,
+			// in both the response and the payload form. Each hostile
+			// encoding is paired with a control whose high half is zeroed,
+			// which must decode: a misplaced splice cannot pass silently.
+			hostile := append([]byte(nil), target...)
+			control := append([]byte(nil), target...)
+			for i := 0; i < 16; i++ {
+				control[i] = 0
 			}
-			// key 0 (10 bytes), then key 1 header (3 bytes) + 32, key 2 header (3) + 32.
-			off := 10 + 3
-			if tc.key == CborKeyOwnerLogId {
-				off += 32 + 3
+			forms := map[string]func(logId, owner []byte) ([]byte, error){
+				"response": func(l, o []byte) ([]byte, error) {
+					return cbor.Marshal(grantWire{
+						IDTimestamp: make([]byte, 8), LogId: l, OwnerLogId: o,
+						GrantFlags: make([]byte, 8), GrantData: []byte{0xde},
+					})
+				},
+				"payload": func(l, o []byte) ([]byte, error) {
+					return cbor.Marshal(grantWirePayload{
+						LogId: l, OwnerLogId: o,
+						GrantFlags: make([]byte, 8), GrantData: []byte{0xde},
+					})
+				},
 			}
-			copy(enc[off:off+32], target)
-			var back Grant
-			if err := UnmarshalGrant(enc, &back); !errors.Is(err, ErrGrantFieldSize) {
-				t.Fatalf("UnmarshalGrant: want ErrGrantFieldSize, got %v", err)
+			for form, enc := range forms {
+				encode := func(v []byte) []byte {
+					l, o := make([]byte, 32), make([]byte, 32)
+					if tc.key == CborKeyLogId {
+						l = v
+					} else {
+						o = v
+					}
+					data, err := enc(l, o)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return data
+				}
+				var back Grant
+				if err := UnmarshalGrant(encode(control), &back); err != nil {
+					t.Fatalf("%s control: want ok, got %v", form, err)
+				}
+				back = Grant{}
+				if err := UnmarshalGrant(encode(hostile), &back); !errors.Is(err, ErrGrantFieldSize) {
+					t.Fatalf("%s UnmarshalGrant: want ErrGrantFieldSize, got %v", form, err)
+				}
 			}
 		})
 	}
